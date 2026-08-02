@@ -4,6 +4,7 @@
       <h3>{{airline}}</h3>
       <span>{{trip}}</span>
     </div>
+    <div class="wfbp-offer-meta"><span class="wfbp-pill">{{stops}}</span></div>
     <div class="wfbp-offer-card__body">
       <p class="wfbp-price">{{currency}} {{converted}}</p>
       <p class="wfbp-reference">EUR {{eur}}</p>
