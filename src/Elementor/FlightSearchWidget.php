@@ -58,6 +58,10 @@ final class FlightSearchWidget extends Widget_Base
 
     protected function render(): void
     {
-        echo do_shortcode('[wfbp_search]'); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        $settings = $this->get_settings_for_display();
+        $layout = in_array((string) ($settings['layout'] ?? 'horizontal'), ['horizontal', 'vertical'], true) ? (string) $settings['layout'] : 'horizontal';
+        $tripType = in_array((string) ($settings['default_trip_type'] ?? 'oneway'), ['oneway', 'roundtrip'], true) ? (string) $settings['default_trip_type'] : 'oneway';
+
+        echo do_shortcode(sprintf('[wfbp_search layout="%s" trip_type="%s"]', esc_attr($layout), esc_attr($tripType))); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
     }
 }

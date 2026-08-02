@@ -1,12 +1,13 @@
 (() => {
   if (typeof wfbpConfig === 'undefined') return;
 
-  const app = document.querySelector('[data-wfbp-app]');
   const globalCurrencySelect = document.querySelector('[data-wfbp-global-currency]');
   const currencyStoreKey = 'wfbp_selected_currency';
 
   const currencies = Object.keys(wfbpConfig.currency.rates || {});
   const currentCurrency = () => localStorage.getItem(currencyStoreKey) || wfbpConfig.currency.display;
+
+  const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
 
   function initCurrencySwitcher() {
     if (!globalCurrencySelect) return;
@@ -26,24 +27,31 @@
   }
 
   async function request(path, method = 'GET', body) {
-    const response = await fetch(`${wfbpConfig.restBase}${path}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-WP-Nonce': wfbpConfig.nonce,
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    try {
+      const response = await fetch(`${wfbpConfig.restBase}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WP-Nonce': wfbpConfig.nonce,
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
 
-    return response.json();
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok && !json.error) json.error = response.statusText || 'Request failed.';
+      return json;
+    } catch (error) {
+      return { error: error?.message || 'Network request failed.' };
+    }
   }
 
-  function renderTemplate(id, values) {
-    const el = document.querySelector(id);
+  function renderTemplate(scope, id, values, rawKeys = []) {
+    const el = scope.querySelector(id);
     if (!el) return '';
     let html = el.innerHTML;
     Object.entries(values).forEach(([key, value]) => {
-      html = html.replaceAll(`{{${key}}}`, String(value));
+      const shouldEscape = !rawKeys.includes(key);
+      html = html.replaceAll(`{{${key}}}`, shouldEscape ? escapeHtml(value) : String(value));
     });
     return html;
   }
@@ -81,10 +89,10 @@
 
         list.innerHTML = items
           .map((airport) => {
-            const code = airport.iata_code || airport.id || '';
-            const city = airport.city_name || '';
-            const name = airport.name || '';
-            const country = airport.country_name || '';
+            const code = escapeHtml(airport.iata_code || airport.id || '');
+            const city = escapeHtml(airport.city_name || '');
+            const name = escapeHtml(airport.name || '');
+            const country = escapeHtml(airport.country_name || '');
             return `<button type="button" class="wfbp-suggest__item" data-iata="${code}"><strong>${code}</strong> ${city} - ${name}<small>${country}</small></button>`;
           })
           .join('');
@@ -105,12 +113,23 @@
     });
   }
 
-  function mountSearchFlow() {
-    if (!app) return;
-
+  function mountSearchFlow(app) {
     const form = app.querySelector('[data-wfbp-form]');
     const results = app.querySelector('[data-wfbp-results]');
     const travelerBox = app.querySelector('[data-wfbp-traveler]');
+    const status = app.querySelector('[data-wfbp-status]');
+    const returnField = app.querySelector('[data-return-field]');
+
+    if (!form || !results || !travelerBox) return;
+
+    const syncTripType = () => {
+      const tripType = form.querySelector('[name="trip_type"]:checked')?.value || 'oneway';
+      if (returnField) returnField.hidden = tripType !== 'roundtrip';
+      const returnInput = form.querySelector('[name="return_date"]');
+      if (returnInput) returnInput.required = tripType === 'roundtrip';
+    };
+    form.querySelectorAll('[name="trip_type"]').forEach((el) => el.addEventListener('change', syncTripType));
+    syncTripType();
 
     app.querySelectorAll('[data-airport-input]').forEach((input) => {
       const key = input.getAttribute('data-airport-input');
@@ -122,40 +141,52 @@
       event.preventDefault();
 
       const values = Object.fromEntries(new FormData(form).entries());
-      const passengersCount = parseInt(values.passengers, 10) || 1;
+      const adults = Math.min(Math.max(parseInt(values.adults, 10) || 1, 1), 9);
+      const children = Math.min(Math.max(parseInt(values.children, 10) || 0, 0), 8);
+      const slices = [{ origin: values.origin, destination: values.destination, departure_date: values.departure_date }];
+      if (values.trip_type === 'roundtrip' && values.return_date) {
+        slices.push({ origin: values.destination, destination: values.origin, departure_date: values.return_date });
+      }
 
       const offerRequestPayload = {
         data: {
-          slices: [{
-            origin: values.origin,
-            destination: values.destination,
-            departure_date: values.departure_date,
-          }],
-          passengers: Array.from({ length: passengersCount }, () => ({ type: 'adult' })),
+          slices,
+          passengers: [
+            ...Array.from({ length: adults }, () => ({ type: 'adult' })),
+            ...Array.from({ length: children }, () => ({ type: 'child' })),
+          ],
           cabin_class: values.cabin_class,
         },
       };
 
-      results.innerHTML = `<p>${wfbpConfig.i18n.loading}</p>`;
+      status.innerHTML = `<div class="wfbp-alert wfbp-alert--info">${escapeHtml(wfbpConfig.i18n.loading)}</div>`;
+      results.innerHTML = '';
       travelerBox.hidden = true;
       travelerBox.innerHTML = '';
 
       const response = await request('/offers', 'POST', offerRequestPayload);
-      const offers = Array.isArray(response?.offers) ? response.offers : [];
-
-      if (!offers.length) {
-        results.innerHTML = `<p>${wfbpConfig.i18n.noOffers}</p>`;
+      if (response.error) {
+        status.innerHTML = `<div class="wfbp-alert">${escapeHtml(response.error)}</div>`;
         return;
       }
 
+      const offers = Array.isArray(response?.offers) ? response.offers : [];
+
+      if (!offers.length) {
+        status.innerHTML = `<div class="wfbp-alert">${escapeHtml(wfbpConfig.i18n.noOffers)}</div>`;
+        return;
+      }
+
+      status.innerHTML = '';
       const currency = currentCurrency();
       results.innerHTML = offers.slice(0, 8).map((offer) => {
         const eur = parseFloat(offer.total_amount || '0');
         const airline = offer?.owner?.name || 'Airline';
 
-        return renderTemplate('#wfbp-offer-card-template', {
+        return renderTemplate(app, '#wfbp-offer-card-template', {
           airline,
-          trip: `${values.origin} → ${values.destination}`,
+          trip: slices.length > 1 ? `${values.origin} ↔ ${values.destination}` : `${values.origin} → ${values.destination}`,
+          stops: offer.slices?.map((slice) => `${slice.origin?.iata_code || ''}-${slice.destination?.iata_code || ''}`).join(' / ') || '',
           currency,
           converted: formatConverted(eur, currency),
           eur: eur.toFixed(2),
@@ -173,11 +204,11 @@
       const totalEur = parseFloat(trigger.getAttribute('data-total-eur') || '0');
       const providersHtml = Object.entries(wfbpConfig.providers)
         .filter(([, cfg]) => cfg.enabled)
-        .map(([provider]) => `<option value="${provider}">${provider.replace('_', ' ').toUpperCase()}</option>`)
+        .map(([provider]) => `<option value="${escapeHtml(provider)}">${escapeHtml(provider.replace('_', ' ').toUpperCase())}</option>`)
         .join('');
 
       travelerBox.hidden = false;
-      travelerBox.innerHTML = renderTemplate('#wfbp-traveler-template', { providers: providersHtml });
+      travelerBox.innerHTML = renderTemplate(app, '#wfbp-traveler-template', { providers: providersHtml }, ['providers']);
 
       const checkoutForm = travelerBox.querySelector('[data-wfbp-checkout]');
       checkoutForm.addEventListener('submit', async (submitEvent) => {
@@ -235,7 +266,7 @@
 
         const checkout = checkoutResponse.checkout;
         if (checkout.provider === 'bank_transfer') {
-          travelerBox.insertAdjacentHTML('beforeend', `<div class="wfbp-bank-box"><h4>Bank Transfer Instructions</h4><p>${checkout.instructions}</p><p><strong>Reference:</strong> ${checkout.reference}</p></div>`);
+          travelerBox.insertAdjacentHTML('beforeend', `<div class="wfbp-bank-box"><h4>Bank Transfer Instructions</h4><p>${escapeHtml(checkout.instructions)}</p><p><strong>Reference:</strong> ${escapeHtml(checkout.reference)}</p></div>`);
           return;
         }
 
@@ -245,5 +276,5 @@
   }
 
   initCurrencySwitcher();
-  mountSearchFlow();
+  document.querySelectorAll('[data-wfbp-app]').forEach(mountSearchFlow);
 })();
